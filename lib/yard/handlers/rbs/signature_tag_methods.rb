@@ -5,21 +5,24 @@ module YARD::Handlers::RBS::SignatureTagMethods
   private
 
   # Apply tags from all overload signatures to the method object.
-  def apply_signature_tags(obj, meth_name, sigs)
+  #
+  # @param param_names [Array<String>] names for the unnamed positional
+  #   parameters of each signature, in order
+  def apply_signature_tags(obj, meth_name, sigs, param_names = [])
     return if sigs.nil? || sigs.empty?
 
     if sigs.length == 1
       # Single signature: add @param and @return directly.
-      add_param_return_tags(obj, sigs.first)
+      add_param_return_tags(obj, sigs.first, param_names)
     else
       # Multiple signatures: add @overload tags.
-      sigs.each { |sig| add_overload_tag(obj, meth_name, sig) }
+      sigs.each { |sig| add_overload_tag(obj, meth_name, sig, param_names) }
     end
   end
 
   # Add @param / @return / @yield / @yieldparam from a single overload sig.
-  def add_param_return_tags(obj, sig)
-    parsed = parse_function_type(sig)
+  def add_param_return_tags(obj, sig, param_names = [])
+    parsed = parse_function_type(sig, param_names)
 
     parsed[:params].each do |p|
       next if p[:block]  # block param handled via @yield below
@@ -38,8 +41,8 @@ module YARD::Handlers::RBS::SignatureTagMethods
   end
 
   # Add an @overload tag for one signature overload.
-  def add_overload_tag(obj, meth_name, sig)
-    parsed     = parse_function_type(sig)
+  def add_overload_tag(obj, meth_name, sig, param_names = [])
+    parsed     = parse_function_type(sig, param_names)
     param_sigs = parsed[:params].reject { |p| p[:block] }.map.with_index do |p, idx|
       p[:name] || "arg#{idx}"
     end
@@ -115,9 +118,11 @@ module YARD::Handlers::RBS::SignatureTagMethods
   # Parse a single RBS function type string (one overload) into its components.
   #
   # @param sig [String] e.g. "(String name, Integer age) -> String"
+  # @param param_names [Array<String>] names for the unnamed positional
+  #   parameters, in order
   # @return [Hash] { :params => [...], :block_param => Hash|nil, :return_types => [...],
   #   :return_rbs => String }
-  def parse_function_type(sig)
+  def parse_function_type(sig, param_names = [])
     sig = sig.strip
     if sig.empty?
       return { :params => [], :block_param => nil, :return_types => ['void'], :return_rbs => 'void' }
@@ -141,6 +146,9 @@ module YARD::Handlers::RBS::SignatureTagMethods
       params_str = remaining[1...close]
       remaining  = remaining[close + 1..-1].lstrip
       params  = parse_params_list(params_str)
+      params.reject { |p| p[:block] || p[:name].to_s.end_with?(':') }.zip(param_names) do |p, name|
+        p[:name] ||= name
+      end
     end
 
     # 2. Extract block type: `{ ... }`, or an optional block `?{ ... }`.
