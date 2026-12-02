@@ -27,34 +27,115 @@ class YARD::Handlers::RBS::MethodHandler < YARD::Handlers::RBS::Base
     end
   end
 
+  # RBS type names that YARD spells differently.
+  KEYWORD_TYPES = {'bool' => 'Boolean', 'untyped' => 'Object', 'top' => 'Object'}.freeze
+
   # Convert an RBS type string to an array of YARD type strings.
   #
+  # Types with no exact YARD form get the closest one: a record becomes a
+  # Hash with a key/value pair per field, and a proc type becomes Proc.
+  #
   # @param rbs [String] e.g. "String | Integer", "Array[String]", "bool"
-  # @return [Array<String>]
+  # @return [Array<String>] e.g. ["String", "Integer"], ["Array<String>"],
+  #   ["Boolean"]
   def self.rbs_type_to_yard_types(rbs)
     rbs = rbs.strip
-    return ['void']    if rbs == 'void'
-    return ['Boolean'] if rbs == 'bool'
-    return ['Object']  if rbs == 'untyped'
-    return ['nil']     if rbs == 'nil'
 
     # Strip outer parentheses: `(String | Integer)` → recurse on inner.
-    if rbs.start_with?('(') && rbs.end_with?(')') && bracket_depth(rbs[1..-2]) == 0
-      return rbs_type_to_yard_types(rbs[1..-2])
+    return rbs_type_to_yard_types(rbs[1..-2]) if wrapped_in?(rbs, '(', ')')
+
+    alternatives = split_on(rbs, '|')
+    if alternatives.size > 1
+      return alternatives.map {|t| rbs_type_to_yard_types(t) }.flatten
+    end
+
+    conjuncts = split_on(rbs, '&')
+    if conjuncts.size > 1
+      return [conjuncts.map {|t| yard_group(rbs_type_to_yard_types(t)) }.join(' & ')]
     end
 
     # `Type?` is shorthand for `Type | nil` when the ? is outermost.
-    if rbs =~ /\A(.+)\?\z/ && bracket_depth($1) == 0
+    if !rbs.start_with?('^') && rbs =~ /\A(.+)\?\z/ && bracket_depth($1) == 0
       return rbs_type_to_yard_types($1) + ['nil']
     end
 
-    split_on_pipe(rbs).map { |t| t.strip }
+    [rbs_single_type_to_yard(rbs)]
   end
 
   private
 
-  # Split +str+ on `|` that are not inside brackets.
-  def self.split_on_pipe(str)
+  # Convert an RBS type with no top-level union or intersection.
+  def self.rbs_single_type_to_yard(rbs)
+    return 'Proc' if rbs.start_with?('^')
+    return rbs_record_to_yard(rbs[1..-2]) if wrapped_in?(rbs, '{', '}')
+    if wrapped_in?(rbs, '[', ']')
+      slots = split_on(rbs[1..-2], ',')
+      return slots.empty? ? 'Array' : "Array(#{rbs_types_to_yard(slots, ' | ').join(', ')})"
+    end
+    return "Class<#{rbs_type_to_yard_types($1).join(', ')}>" if rbs =~ /\Asingleton\((.+)\)\z/m
+
+    name = rbs[/\A[^\[]+/]
+    if name && wrapped_in?(rbs[name.length..-1], '[', ']')
+      return rbs_generic_to_yard(name.strip, split_on(rbs[name.length + 1..-2], ','))
+    end
+
+    KEYWORD_TYPES.fetch(rbs, rbs)
+  end
+
+  # Convert an RBS generic type such as `Hash[Symbol, String]`.
+  def self.rbs_generic_to_yard(name, args)
+    if args.size == 1
+      "#{name}<#{rbs_type_to_yard_types(args.first).join(', ')}>"
+    elsif args.size == 2 && name.sub(/\A::/, '') == 'Hash'
+      keys, values = rbs_types_to_yard(args, ', ')
+      "#{name}{#{keys} => #{values}}"
+    else
+      "#{name}<#{rbs_types_to_yard(args, ' | ').join(', ')}>"
+    end
+  end
+
+  # Convert the fields of an RBS record type, such as
+  # `name: String, "id" => Integer`, to a Hash with one key/value pair
+  # per field.
+  def self.rbs_record_to_yard(fields)
+    pairs = split_on(fields, ',').map do |field|
+      field = field.sub(/\A\?\s*/, '')
+      if field =~ /\A(\w+[?!]?):\s*(.+)\z/m
+        ":#{$1} => #{rbs_type_to_yard_types($2).join(', ')}"
+      elsif field =~ /\A(.+?)\s*=>\s*(.+)\z/m
+        "#{$1} => #{rbs_type_to_yard_types($2).join(', ')}"
+      end
+    end
+    pairs.compact.empty? ? 'Hash' : "Hash{#{pairs.compact.join('; ')}}"
+  end
+
+  # Convert each RBS type in +types+, joining a union's members with +sep+.
+  def self.rbs_types_to_yard(types, sep)
+    types.map {|t| rbs_type_to_yard_types(t).join(sep) }
+  end
+
+  # Group a union so it can be one side of an intersection.
+  def self.yard_group(types)
+    types.size == 1 ? types.first : "[#{types.join(' | ')}]"
+  end
+
+  # Whether +str+ is one bracketed group, such as `(A | B)` but not
+  # `(A) | (B)`.
+  def self.wrapped_in?(str, open, close)
+    return false unless str.start_with?(open) && str.end_with?(close)
+    depth = 0
+    str.each_char.with_index do |c, i|
+      case c
+      when '(', '[', '{' then depth += 1
+      when ')', ']', '}' then depth -= 1
+      end
+      return i == str.length - 1 if depth == 0
+    end
+    false
+  end
+
+  # Split +str+ on each +sep+ that is not inside brackets.
+  def self.split_on(str, sep)
     depth = 0
     parts = []
     cur   = String.new('')
@@ -66,7 +147,7 @@ class YARD::Handlers::RBS::MethodHandler < YARD::Handlers::RBS::Base
       when ')', ']', '}'
         depth -= 1
         cur << c
-      when '|'
+      when sep
         if depth == 0
           parts << cur.strip
           cur = String.new('')

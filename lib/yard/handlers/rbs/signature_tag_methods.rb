@@ -25,7 +25,7 @@ module YARD::Handlers::RBS::SignatureTagMethods
       next if p[:block]  # block param handled via @yield below
       tag_name = p[:name] ? p[:name].to_s : nil
       next if tag_name && obj.tags(:param).any? { |t| t.name == tag_name }
-      obj.add_tag YARD::Tags::Tag.new(:param, '', p[:types], tag_name)
+      obj.add_tag rbs_tag(:param, '', p[:rbs], tag_name)
     end
 
     if (blk = parsed[:block_param])
@@ -33,7 +33,7 @@ module YARD::Handlers::RBS::SignatureTagMethods
     end
 
     unless obj.has_tag?(:return)
-      obj.add_tag YARD::Tags::Tag.new(:return, '', parsed[:return_types])
+      obj.add_tag rbs_tag(:return, '', parsed[:return_rbs])
     end
   end
 
@@ -56,7 +56,14 @@ module YARD::Handlers::RBS::SignatureTagMethods
     end
 
     lines << "  @return [#{parsed[:return_types].join(', ')}]"
-    obj.add_tag YARD::Tags::OverloadTag.new(:overload, lines.join("\n"))
+    overload = YARD::Tags::OverloadTag.new(:overload, lines.join("\n"))
+    keep_rbs(overload, sig)
+    parsed[:params].reject { |p| p[:block] }.each_with_index do |p, idx|
+      pname = p[:name] || "arg#{idx}"
+      keep_rbs(overload.tags(:param).find { |t| t.name == pname }, p[:rbs])
+    end
+    keep_rbs(overload.tag(:return), parsed[:return_rbs])
+    obj.add_tag overload
   end
 
   # Add @yield and @yieldparam tags from a parsed block type.
@@ -66,20 +73,55 @@ module YARD::Handlers::RBS::SignatureTagMethods
     blk[:params].each_with_index do |p, idx|
       pname = p[:name] || "arg#{idx}"
       next if obj.tags(:yieldparam).any? { |t| t.name == pname }
-      obj.add_tag YARD::Tags::Tag.new(:yieldparam, '', p[:types], pname)
+      obj.add_tag rbs_tag(:yieldparam, '', p[:rbs], pname)
     end
     unless obj.has_tag?(:yieldreturn)
-      obj.add_tag YARD::Tags::Tag.new(:yieldreturn, '', YARD::Handlers::RBS::MethodHandler.rbs_type_to_yard_types(blk[:return_type] || 'void'))
+      obj.add_tag rbs_tag(:yieldreturn, '', blk[:return_type] || 'void')
     end
+  end
+
+  # Give the +tag_name+ tag named +tag_param_name+ the types of the RBS type
+  # +rbs_type+, adding the tag if it is missing.
+  def apply_tag_types(obj, tag_name, rbs_type, tag_param_name = nil)
+    return unless rbs_type
+
+    tag = obj.tags(tag_name).find do |existing_tag|
+      existing_tag.name == tag_param_name
+    end
+
+    if tag
+      return if tag.types
+      tag.types = YARD::Handlers::RBS::MethodHandler.rbs_type_to_yard_types(rbs_type)
+      keep_rbs(tag, rbs_type)
+    else
+      obj.add_tag rbs_tag(tag_name, '', rbs_type, tag_param_name)
+    end
+  end
+
+  # Build a tag whose types are converted from the RBS type +rbs+.
+  def rbs_tag(tag_name, text, rbs, name = nil)
+    types = YARD::Handlers::RBS::MethodHandler.rbs_type_to_yard_types(rbs)
+    keep_rbs(YARD::Tags::Tag.new(tag_name, text, types, name), rbs)
+  end
+
+  # Store +rbs+ on +tag+ when it reads differently from the tag's types.
+  def keep_rbs(tag, rbs)
+    return tag unless tag
+    rbs = rbs.strip
+    tag.rbs = rbs unless tag.types == [rbs]
+    tag
   end
 
   # Parse a single RBS function type string (one overload) into its components.
   #
   # @param sig [String] e.g. "(String name, Integer age) -> String"
-  # @return [Hash] { :params => [...], :block_param => Hash|nil, :return_types => [...] }
+  # @return [Hash] { :params => [...], :block_param => Hash|nil, :return_types => [...],
+  #   :return_rbs => String }
   def parse_function_type(sig)
     sig = sig.strip
-    return { :params => [], :block_param => nil, :return_types => ['void'] } if sig.empty?
+    if sig.empty?
+      return { :params => [], :block_param => nil, :return_types => ['void'], :return_rbs => 'void' }
+    end
 
     remaining = sig
     params = []
@@ -112,13 +154,11 @@ module YARD::Handlers::RBS::SignatureTagMethods
     end
 
     # 3. Return type after `->`.
-    return_types = if remaining =~ /\A->\s*(.*)\z/
-                     YARD::Handlers::RBS::MethodHandler.rbs_type_to_yard_types($1.strip)
-                   else
-                     ['void']
-                   end
+    return_rbs = remaining =~ /\A->\s*(.*)\z/ ? $1.strip : 'void'
+    return_types = YARD::Handlers::RBS::MethodHandler.rbs_type_to_yard_types(return_rbs)
 
-    { :params => params, :block_param => block_param, :return_types => return_types }
+    { :params => params, :block_param => block_param, :return_types => return_types,
+      :return_rbs => return_rbs }
   end
 
   # Parse a comma-separated parameter list (content inside outer parens).
@@ -162,13 +202,13 @@ module YARD::Handlers::RBS::SignatureTagMethods
       kw_name = $1
       kw_type = $2.strip
       return { :name => "#{kw_name}:", :types => YARD::Handlers::RBS::MethodHandler.rbs_type_to_yard_types(kw_type),
-               :optional => optional, :rest => false }
+               :rbs => kw_type, :optional => optional, :rest => false }
     end
 
     # Positional: `Type [param_name]`.
     type_str, param_name = extract_type_and_name(param)
     { :name => param_name, :types => YARD::Handlers::RBS::MethodHandler.rbs_type_to_yard_types(type_str),
-      :optional => optional, :rest => rest }
+      :rbs => type_str, :optional => optional, :rest => rest }
   end
 
   # Split a type+name string like "Array[String] names" into ["Array[String]", "names"].
