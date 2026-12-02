@@ -18,6 +18,14 @@ module YARD
       # @private
       ASCIIDOC_ATTRIBUTES = {"env" => "yard", "env-yard" => ""}.freeze
 
+      # Commonmarker 2.x's default options, which 3.0 no longer enables
+      # @private
+      COMMONMARKER_OPTIONS = {
+        :render => {:hardbreaks => true, :github_pre_lang => true, :escaped_char_spans => true},
+        :extension => {:strikethrough => true, :table => true, :autolink => true,
+                       :tasklist => true, :shortcodes => true, :header_ids => ""}
+      }.freeze
+
       # @group Escaping Template Data
 
       # Escapes HTML entities
@@ -94,7 +102,7 @@ module YARD
                              :with_toc_data,
                              :no_intraemphasis).to_html
         when 'Commonmarker'
-          provider.to_html(text, :options => { }, :plugins => { :syntax_highlighter => nil })
+          provider.to_html(text, :options => COMMONMARKER_OPTIONS, :plugins => { :syntax_highlighter => nil })
         when 'CommonMarker'
           provider.render_html(text, %i[DEFAULT GITHUB_PRE_LANG], %i[autolink table])
         else
